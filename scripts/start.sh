@@ -17,8 +17,12 @@ until docker exec supabase-db pg_isready -U postgres &>/dev/null; do
 done
 
 echo "[start] Aplicando schema SQL..."
-docker exec -i supabase-db psql -U postgres -d postgres \
-  < sql/001_init.sql
+# Cada arquivo roda em uma transação: ou aplica inteiro, ou não aplica nada.
+for f in sql/*.sql; do
+  echo "  - $f"
+  docker exec -i supabase-db psql -q -U postgres -d postgres \
+    -v ON_ERROR_STOP=1 --single-transaction < "$f"
+done
 
 echo "[start] Subindo serviços de research..."
 docker compose \
@@ -32,4 +36,4 @@ echo ""
 echo "[ok] Tudo no ar!"
 echo "  Studio:        http://localhost:8000"
 echo "  research-mcp:  localhost:8080"
-echo "  Logs worker:   docker logs -f research-worker-1"
+echo "  Logs worker:   docker logs -f research-worker"

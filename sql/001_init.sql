@@ -90,15 +90,13 @@ CREATE TABLE IF NOT EXISTS evidence_links (
 -- ÍNDICES
 -- =============================================================================
 
--- Busca vetorial (IVFFlat – bom para coleções até ~500k chunks)
--- Ajuste lists conforme a coleção crescer: sqrt(n_rows) é uma boa heurística
-CREATE INDEX IF NOT EXISTS idx_chunks_embedding
-    ON chunks USING ivfflat (embedding vector_cosine_ops)
-    WITH (lists = 100);
-
-CREATE INDEX IF NOT EXISTS idx_memories_embedding
-    ON memories USING ivfflat (embedding vector_cosine_ops)
-    WITH (lists = 50);
+-- Índices vetoriais (IVFFlat) ficam desligados: com coleções pequenas eles
+-- perdem resultados, e a busca sequencial é rápida o bastante. Quando a coleção
+-- crescer, crie-os à mão (lists ~ sqrt(n_rows)), como descrito no INFRA.md:
+--   CREATE INDEX idx_chunks_embedding
+--       ON chunks USING ivfflat (embedding vector_cosine_ops) WITH (lists = 100);
+--   CREATE INDEX idx_memories_embedding
+--       ON memories USING ivfflat (embedding vector_cosine_ops) WITH (lists = 50);
 
 -- Índices convencionais
 CREATE INDEX IF NOT EXISTS idx_chunks_document_id ON chunks(document_id);
@@ -153,44 +151,7 @@ LANGUAGE sql STABLE AS $$
     LIMIT match_count;
 $$;
 
--- Busca na memória de pesquisa
-CREATE OR REPLACE FUNCTION search_memories(
-    query_embedding VECTOR(1536),
-    match_count     INTEGER DEFAULT 10,
-    min_similarity  FLOAT   DEFAULT 0.5,
-    filter_type     TEXT    DEFAULT NULL,
-    filter_status   TEXT    DEFAULT NULL
-)
-RETURNS TABLE (
-    memory_id   UUID,
-    type        TEXT,
-    title       TEXT,
-    text        TEXT,
-    status      TEXT,
-    confidence  TEXT,
-    tags        TEXT[],
-    similarity  FLOAT,
-    created_at  TIMESTAMPTZ
-)
-LANGUAGE sql STABLE AS $$
-    SELECT
-        m.id,
-        m.type,
-        m.title,
-        m.text,
-        m.status,
-        m.confidence,
-        m.tags,
-        1 - (m.embedding <=> query_embedding) AS similarity,
-        m.created_at
-    FROM memories m
-    WHERE m.embedding IS NOT NULL
-      AND (filter_type   IS NULL OR m.type   = filter_type)
-      AND (filter_status IS NULL OR m.status = filter_status)
-      AND 1 - (m.embedding <=> query_embedding) >= min_similarity
-    ORDER BY m.embedding <=> query_embedding
-    LIMIT match_count;
-$$;
+-- A busca na memória (search_memories) é definida em 002_memory_editing.sql.
 
 -- =============================================================================
 -- TRIGGER: updated_at automático
@@ -200,10 +161,12 @@ RETURNS TRIGGER LANGUAGE plpgsql AS $$
 BEGIN NEW.updated_at = NOW(); RETURN NEW; END;
 $$;
 
+DROP TRIGGER IF EXISTS trg_documents_updated ON documents;
 CREATE TRIGGER trg_documents_updated
     BEFORE UPDATE ON documents
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
+DROP TRIGGER IF EXISTS trg_memories_updated ON memories;
 CREATE TRIGGER trg_memories_updated
     BEFORE UPDATE ON memories
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();

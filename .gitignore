@@ -23,3 +23,6 @@ __pycache__/
 imports/*
 !imports/.gitkeep
 secrets/
+
+# Backups do banco
+backups/
