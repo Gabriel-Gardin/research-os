@@ -30,12 +30,6 @@ nano .env   # edite ANON_KEY e SERVICE_ROLE_KEY
 
 # 6. Sobe tudo
 ./scripts/start.sh
-
-# 7. Drop dos índices vetoriais (necessário apenas na primeira vez)
-docker exec supabase-db psql -U postgres -d postgres << 'SQL'
-DROP INDEX IF EXISTS idx_chunks_embedding;
-DROP INDEX IF EXISTS idx_memories_embedding;
-SQL
 ```
 
 Acesse o Supabase Studio: **http://localhost:8000**
@@ -48,6 +42,16 @@ Acesse o Supabase Studio: **http://localhost:8000**
 ```bash
 ./scripts/start.sh   # sobe
 ./scripts/stop.sh    # para (dados persistidos)
+```
+
+O `start.sh` aplica todos os arquivos de `sql/` em ordem, cada um em uma transação (`ON_ERROR_STOP`): se um falhar, a subida para. Os arquivos precisam ser reaplicáveis.
+
+**Backup da memória de pesquisa** (faça antes de qualquer migração):
+```bash
+mkdir -p backups
+docker exec supabase-db pg_dump -U postgres -d postgres \
+  -t memories -t evidence_links -t memory_revisions \
+  > backups/memories_$(date +%Y%m%d_%H%M).sql
 ```
 
 ---
@@ -192,6 +196,9 @@ O lembrete é criado no Google Calendar **e** salvo na memória de pesquisa auto
 | `chunks`         | Trechos de texto com embeddings (1536 dims)     |
 | `memories`       | Hipóteses, conclusões, dúvidas, resumos         |
 | `evidence_links` | Relação memória ↔ chunk de evidência            |
+| `memory_revisions` | Versões anteriores das memórias editadas      |
+
+Em `memories`, `deleted_at` marca o soft delete e `superseded_by` aponta para o registro que substituiu aquele. A busca (`search_memories`) ignora apagados sempre e, por padrão, também arquivados e substituídos.
 
 **Busca manual no Studio:**
 ```sql
@@ -202,24 +209,34 @@ FROM search_library('[0.1, 0.2, ...]'::vector, 5, 0.5);
 -- Dúvidas em aberto
 SELECT title, text, created_at FROM memories
 WHERE type = 'question' AND status = 'open'
+  AND deleted_at IS NULL AND superseded_by IS NULL
 ORDER BY created_at DESC;
+
+-- Histórico de edições de uma memória
+SELECT old_title, old_text, reason, created_at FROM memory_revisions
+WHERE memory_id = '<uuid>' ORDER BY created_at DESC;
 ```
 
 ---
 
 ## Índices vetoriais
 
-O schema cria índices IVFFlat para busca vetorial, mas eles exigem um mínimo de linhas para funcionar corretamente. Se você rodar pela primeira vez com poucos documentos, os índices precisam ser dropados para o Postgres usar sequential scan automaticamente (já incluído no passo 7 do setup).
+O schema não cria índices vetoriais: com poucas linhas, o IVFFlat perde resultados, e o sequential scan é rápido o bastante. Se o seu banco é anterior a essa mudança, confira que eles não existem:
 
-Quando a biblioteca crescer, recriar os índices melhora a performance:
+```sql
+DROP INDEX IF EXISTS idx_chunks_embedding;
+DROP INDEX IF EXISTS idx_memories_embedding;
+```
+
+Quando a biblioteca crescer, criar os índices melhora a performance:
 
 | Tamanho da coleção | Ação recomendada |
 |--------------------|------------------|
 | < 1.000 chunks (~30 artigos) | Sem índice (sequential scan) |
-| ~10.000 chunks (~300 artigos) | Recriar com `lists = 100` |
-| ~100.000 chunks (~3000 artigos) | Recriar com `lists = 300` |
+| ~10.000 chunks (~300 artigos) | Criar com `lists = 100` |
+| ~100.000 chunks (~3000 artigos) | Criar com `lists = 300` |
 
-**Comando para recriar quando necessário:**
+**Comando para criar quando necessário:**
 ```sql
 CREATE INDEX idx_chunks_embedding
   ON chunks USING ivfflat (embedding vector_cosine_ops)
@@ -248,13 +265,16 @@ research-os/
 │  ├─ gcal_credentials.json     ← baixado do Google Cloud Console
 │  └─ gcal_token.json           ← gerado pelo gcal_auth.py
 ├─ sql/
-│  └─ 001_init.sql              ← schema: tabelas, índices, funções
+│  ├─ 001_init.sql              ← schema: tabelas, índices, funções
+│  └─ 002_memory_editing.sql    ← edição, exclusão e substituição de memórias
 ├─ imports/                     ← coloque PDFs aqui
+├─ backups/                     ← dumps da memória de pesquisa (git-ignored)
 ├─ research-worker/
 │  ├─ Dockerfile
 │  ├─ requirements.txt
 │  ├─ watcher.py                ← monitora imports/
-│  └─ ingest.py                 ← pipeline de extração/embedding
+│  ├─ ingest.py                 ← pipeline de chunking/embedding
+│  └─ extract_mineru.py         ← extração estruturada de PDF com MinerU
 └─ research-mcp/
    ├─ Dockerfile
    ├─ requirements.txt
@@ -275,7 +295,10 @@ research-os/
 | `save_conclusion`      | Salva conclusão na memória                         |
 | `save_question`        | Salva dúvida em aberto                             |
 | `save_session_summary` | Salva resumo de sessão de pesquisa                 |
-| `get_project_memory`   | Busca semântica na memória de pesquisa             |
+| `get_project_memory`   | Busca semântica na memória (só vigentes por padrão) |
+| `get_memory`           | Lê uma memória por id, com histórico e vínculos    |
+| `update_memory`        | Edita memória (guarda versão anterior), vincula substituição, restaura |
+| `delete_memory`        | Apaga memória (soft por padrão; hard exige `confirm_title`) |
 | `list_open_questions`  | Lista dúvidas em aberto                            |
 | `update_memory_status` | Atualiza status de memória (open/confirmed/etc.)   |
 | `create_reminder`      | Cria lembrete no Google Calendar + memória         |

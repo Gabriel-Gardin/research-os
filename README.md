@@ -100,27 +100,33 @@ Exemplo de item de memória:
 - evidências: documentos, notas, resumos de chat
 
 #### 3. MCP
-Camada de acesso para a LLM.
+Camada de acesso para a LLM, servida pelo `research-mcp` em streamable HTTP (`/mcp`) e SSE (`/sse`).
 
-Exemplos de tools planejadas:
+Biblioteca:
 
-- `search_library`
-- `get_passage`
-- `save_hypothesis`
-- `save_conclusion`
-- `get_project_memory`
-- `list_open_questions`
+- `search_library`, `get_passage`, `list_documents`
+
+Memória de pesquisa:
+
+- `save_hypothesis`, `save_conclusion`, `save_question`, `save_session_summary`
+- `get_project_memory`, `get_memory`, `list_open_questions`
+- `update_memory`, `update_memory_status`, `delete_memory`
+
+Agenda:
+
+- `create_reminder` (Google Calendar)
+
+A busca na memória devolve só o que está vigente: registros arquivados, apagados ou substituídos por outro ficam de fora, a menos que sejam pedidos. Edições guardam a versão anterior, e uma conclusão que muda pode apontar para a que ela substitui.
 
 #### 4. Ingestão e curadoria
-Pipeline responsável por:
+Pipeline (`research-worker`) que monitora a pasta `imports/` e:
 
-- importar arquivos
-- extrair texto
-- quebrar em chunks
-- gerar embeddings
-- popular o banco
-- deduplicar documentos
-- organizar metadados
+- extrai o PDF com MinerU (equações em LaTeX, seções), com PyMuPDF como fallback
+- detecta título, abstract e DOI
+- quebra em chunks respeitando as seções
+- gera embeddings (OpenAI `text-embedding-3-small`)
+- popula o banco
+- deduplica documentos por hash do arquivo
 
 ---
 
@@ -143,8 +149,13 @@ Pipeline responsável por:
 - `research-mcp`  
   Servidor MCP customizado
 
-- `research-admin`  
-  Ferramentas auxiliares de inspeção do banco
+A inspeção do banco é feita pelo Supabase Studio.
+
+---
+
+## Como rodar
+
+O passo a passo de instalação, uso diário, ingestão, conexão do MCP ao Claude e backup está em [INFRA.md](INFRA.md).
 
 ---
 
@@ -152,17 +163,16 @@ Pipeline responsável por:
 
 ```text
 research-os/
-├─ supabase/
-│  └─ docker/
+├─ scripts/                     ← setup, start, stop, auth do Google Calendar
+├─ supabase/docker/             ← gerado pelo setup.sh (git-ignored)
 ├─ docker-compose.research.yml
-├─ .env.research
+├─ .env.research.example
 ├─ sql/
-│  └─ 001_init.sql
+│  ├─ 001_init.sql
+│  └─ 002_memory_editing.sql
 ├─ imports/
 ├─ research-worker/
-│  ├─ Dockerfile
-│  └─ ...
 ├─ research-mcp/
-│  ├─ Dockerfile
-│  └─ ...
+├─ INFRA.md
 └─ README.md
+```
